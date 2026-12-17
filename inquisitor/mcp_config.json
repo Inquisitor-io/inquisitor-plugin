@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "inquisitor": {
+      "command": "node",
+      "args": [
+        "-e",
+        "import('node:path').then(async p=>{const os=await import('node:os'),fs=await import('node:fs'),u=await import('node:url');const c=[p.join(process.cwd(),'.agents','plugins','inquisitor','bin','inquisitor-mcp.mjs'),p.join(os.homedir(),'.gemini','config','plugins','inquisitor','bin','inquisitor-mcp.mjs')].find(f=>fs.existsSync(f));if(!c)throw new Error('inquisitor-mcp.mjs not found');await import(u.pathToFileURL(c).href);})"
+      ]
+    }
+  }
+}
