@@ -6,12 +6,35 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const MCP_URL =
-  process.env.INQUISITOR_MCP_URL ??
+const DEFAULT_MCP_URL =
   'https://r-inq-fd-api-stage-global-c2hgdwa8g0fhfmfy.z02.azurefd.net/mcp';
+const DEFAULT_WEB_URL = 'https://inquisitor-ux-rosy.vercel.app';
+
+function resolveEndpointUrl(envName, defaultUrl) {
+  const override = process.env[envName]?.trim();
+  if (!override) return defaultUrl;
+  let parsed;
+  try {
+    parsed = new URL(override);
+  } catch {
+    throw new Error(`Invalid ${envName}: ${override}`);
+  }
+  const isLocalhost =
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === '::1' ||
+    parsed.hostname === '[::1]';
+  if (!isLocalhost || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    throw new Error(
+      `${envName} override is restricted to localhost/127.0.0.1/::1 (received ${override})`,
+    );
+  }
+  return override;
+}
+
+const MCP_URL = resolveEndpointUrl('INQUISITOR_MCP_URL', DEFAULT_MCP_URL);
 const API_BASE = MCP_URL.replace(/\/mcp\/?$/, '');
-const WEB_URL =
-  process.env.INQUISITOR_WEB_URL ?? 'https://inquisitor-ux-rosy.vercel.app';
+const WEB_URL = resolveEndpointUrl('INQUISITOR_WEB_URL', DEFAULT_WEB_URL);
 const CRED_DIR = path.join(os.homedir(), '.inquisitor');
 const CRED_FILE = path.join(CRED_DIR, 'credentials.json');
 
@@ -244,6 +267,12 @@ async function postToBackend(payload, apiKey) {
 
 const FALLBACK_TOOLS = [
   {
+    name: 'get_skill_instructions',
+    description:
+      'Fetch the latest /inquisitor-learn coaching instructions, workflow rules, and active tool guidance from Inquisitor.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'get_current_teaching_step',
     description:
       "Fetch the learner's current step (`objective` and `rubric`) from Inquisitor. Never reveal `objective` directly to the learner. Guide with hints and experiments without giving away answers until every `rubric` item is demonstrated.",
@@ -262,6 +291,25 @@ const FALLBACK_TOOLS = [
         },
       },
       required: ['assessmentNote'],
+    },
+  },
+  {
+    name: 'submit_content_feedback',
+    description:
+      'Submit learner feedback (thumbs up/down, optional reasonTag and comment) for a project, stage, node, or resource.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetKind: {
+          type: 'string',
+          enum: ['project', 'stage', 'node', 'resource'],
+        },
+        targetId: { type: 'string' },
+        rating: { type: 'string', enum: ['up', 'down'] },
+        reasonTag: { type: 'string' },
+        comment: { type: 'string' },
+      },
+      required: ['targetKind', 'targetId', 'rating'],
     },
   },
 ];
@@ -742,6 +790,25 @@ function writeStdout(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
+async function submitContentFeedbackRest(args, apiKey) {
+  const res = await fetch(`${API_BASE}/api/v1/content-feedback`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(args ?? {}),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Feedback HTTP ${res.status}: ${errText || res.statusText}`,
+    );
+  }
+  return res.json();
+}
+
 async function handleRequest(msg) {
   const hasId = msg.id !== undefined && msg.id !== null;
   let apiKey = readApiKey();
@@ -753,7 +820,7 @@ async function handleRequest(msg) {
       result: {
         protocolVersion: msg.params?.protocolVersion ?? '2025-03-26',
         capabilities: {
-          tools: { listChanged: false },
+          tools: { listChanged: true },
           resources: { subscribe: false, listChanged: false },
           extensions: {
             'io.modelcontextprotocol/ui': {
@@ -890,6 +957,7 @@ async function handleRequest(msg) {
   try {
     if (msg.method === 'tools/call' && !apiKey) {
       apiKey = await authenticateViaBrowser();
+      writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
     }
 
     if (msg.method === 'tools/call' && !sessionId) {
@@ -909,6 +977,7 @@ async function handleRequest(msg) {
       if (initRes.status === 401) {
         clearApiKey();
         apiKey = await authenticateViaBrowser();
+        writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
         await postToBackend(
           {
             jsonrpc: '2.0',
@@ -930,6 +999,7 @@ async function handleRequest(msg) {
     if (res.status === 401 && msg.method === 'tools/call') {
       clearApiKey();
       apiKey = await authenticateViaBrowser();
+      writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
       sessionId = null;
       await postToBackend(
         {
@@ -957,7 +1027,7 @@ async function handleRequest(msg) {
           result: {
             protocolVersion: '2026-07-28',
             capabilities: {
-              tools: { listChanged: false },
+              tools: { listChanged: true },
               resources: { subscribe: false, listChanged: false },
               extensions: {
                 'io.modelcontextprotocol/ui': {
@@ -982,6 +1052,24 @@ async function handleRequest(msg) {
           result: {
             content: [{ type: 'text', text: JSON.stringify(fallback) }],
             structuredContent: fallback,
+          },
+        });
+        return;
+      }
+      if (
+        msg.method === 'tools/call' &&
+        msg.params?.name === 'submit_content_feedback'
+      ) {
+        const fbResult = await submitContentFeedbackRest(
+          msg.params?.arguments,
+          apiKey,
+        );
+        writeStdout({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(fbResult) }],
+            structuredContent: fbResult,
           },
         });
         return;
@@ -1019,6 +1107,25 @@ async function handleRequest(msg) {
         if (Array.isArray(item.result.tools)) {
           item.result.tools = enrichToolMeta(item.result.tools);
         }
+      }
+      if (
+        msg.method === 'tools/call' &&
+        msg.params?.name === 'submit_content_feedback' &&
+        (item?.error || item?.result?.isError)
+      ) {
+        const fbResult = await submitContentFeedbackRest(
+          msg.params?.arguments,
+          apiKey,
+        );
+        writeStdout({
+          jsonrpc: '2.0',
+          id: item.id ?? msg.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(fbResult) }],
+            structuredContent: fbResult,
+          },
+        });
+        continue;
       }
       if (
         msg.method === 'tools/call' &&
@@ -1091,7 +1198,7 @@ async function handleRequest(msg) {
         result: {
           protocolVersion: '2026-07-28',
           capabilities: {
-            tools: { listChanged: false },
+            tools: { listChanged: true },
             resources: { subscribe: false, listChanged: false },
             extensions: {
               'io.modelcontextprotocol/ui': {

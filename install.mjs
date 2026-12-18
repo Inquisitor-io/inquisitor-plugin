@@ -11,7 +11,7 @@ const MCP_SRC_FILE = path.join(PLUGIN_SRC_DIR, 'bin', 'inquisitor-mcp.mjs');
 const SKILL_SRC_FILE = path.join(
   PLUGIN_SRC_DIR,
   'skills',
-  'inquisitor-learn',
+  'inquisitor',
   'SKILL.md',
 );
 
@@ -205,16 +205,24 @@ function installMcpBridge(homeDir) {
 function installAntigravity(homeDir) {
   const dest = path.join(homeDir, '.gemini', 'config', 'plugins', 'inquisitor');
   fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.rmSync(path.join(dest, 'skills', 'inquisitor-learn'), {
+    recursive: true,
+    force: true,
+  });
   fs.cpSync(PLUGIN_SRC_DIR, dest, { recursive: true, force: true });
   console.log(`✓ Antigravity: installed plugin to ${dest}`);
 }
 
 function installClaude(homeDir, mcpBinPath) {
+  fs.rmSync(path.join(homeDir, '.claude', 'skills', 'inquisitor-learn'), {
+    recursive: true,
+    force: true,
+  });
   const skillDest = path.join(
     homeDir,
     '.claude',
     'skills',
-    'inquisitor-learn',
+    'inquisitor',
     'SKILL.md',
   );
   copyFileEnsuringDir(SKILL_SRC_FILE, skillDest);
@@ -228,11 +236,15 @@ function installClaude(homeDir, mcpBinPath) {
 }
 
 function installCodex(homeDir, mcpBinPath) {
+  fs.rmSync(path.join(homeDir, '.codex', 'skills', 'inquisitor-learn'), {
+    recursive: true,
+    force: true,
+  });
   const skillDest = path.join(
     homeDir,
     '.codex',
     'skills',
-    'inquisitor-learn',
+    'inquisitor',
     'SKILL.md',
   );
   copyFileEnsuringDir(SKILL_SRC_FILE, skillDest);
@@ -243,11 +255,15 @@ function installCodex(homeDir, mcpBinPath) {
 }
 
 function installCopilot(homeDir, mcpBinPath) {
+  fs.rmSync(path.join(homeDir, '.copilot', 'skills', 'inquisitor-learn'), {
+    recursive: true,
+    force: true,
+  });
   const skillDest = path.join(
     homeDir,
     '.copilot',
     'skills',
-    'inquisitor-learn',
+    'inquisitor',
     'SKILL.md',
   );
   copyFileEnsuringDir(SKILL_SRC_FILE, skillDest);
@@ -301,7 +317,7 @@ async function main() {
       '   - VS Code (GitHub Copilot): Run "Developer: Reload Window" and switch Copilot Chat to Agent mode.',
     );
   }
-  console.log('2. Open a practice repo and run /inquisitor-learn.');
+  console.log('2. Open a practice repo and summon your coach with /inquisitor (or say "Hey Inquisitor").');
 }
 
 main().catch((err) => {

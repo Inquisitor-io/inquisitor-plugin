@@ -1,6 +1,6 @@
 # Inquisitor Plugin
 
-Installs the **Inquisitor** MCP bridge (`inquisitor-mcp.mjs`) and `/inquisitor-learn` skill for **Antigravity**, **Claude Code**, **Codex**, and **GitHub Copilot** (VS Code + Copilot CLI).
+Installs the **Inquisitor** MCP bridge (`inquisitor-mcp.mjs`) and `/inquisitor` skill for **Antigravity**, **Claude Code**, **Codex**, and **GitHub Copilot** (VS Code + Copilot CLI).
 
 Requires **Node.js 18+**.
 
@@ -36,12 +36,12 @@ If you cloned or downloaded the repo locally:
    - **Antigravity**: Enable **inquisitor** in the Plugins UI.
    - **Claude Code / Codex**: Fully quit and reopen the app/CLI session.
    - **VS Code (GitHub Copilot)**: Run **Developer: Reload Window** and switch Copilot Chat to **Agent** mode.
-2. Open a practice repo and run `/inquisitor-learn`.
+2. Open a practice repo and summon your coach with `/inquisitor` (or say *"Hey Inquisitor"* / *"Hi Inquisitor"*).
 3. On first use, your browser opens `/connect-ide` to sign in and save your MCP key to `~/.inquisitor/credentials.json`.
 
 ## Updating
 
-Re-run the same `npx` command to update `inquisitor-mcp.mjs` and `/inquisitor-learn` to the latest version:
+Re-run the same `npx` command to update `inquisitor-mcp.mjs` and `/inquisitor` to the latest version:
 
 ```bash
 npx github:Inquisitor-io/inquisitor-plugin --all
