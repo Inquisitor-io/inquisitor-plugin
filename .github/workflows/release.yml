@@ -1,0 +1,41 @@
+name: Build & Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build standalone MCP binaries
+        run: |
+          mkdir -p dist
+          bun build --compile --target=bun-windows-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-windows-x64.exe
+          bun build --compile --target=bun-darwin-arm64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-arm64
+          bun build --compile --target=bun-darwin-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-x64
+          bun build --compile --target=bun-linux-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-linux-x64
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: inquisitor-mcp-binaries
+          path: dist/inquisitor-mcp-*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/inquisitor-mcp-*
+          generate_release_notes: true

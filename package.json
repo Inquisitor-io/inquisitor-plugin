@@ -6,6 +6,14 @@
   "bin": {
     "inquisitor-setup": "./install.mjs"
   },
+  "scripts": {
+    "build:bin": "bun build --compile inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp",
+    "build:win": "bun build --compile --target=bun-windows-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-windows-x64.exe",
+    "build:mac-arm64": "bun build --compile --target=bun-darwin-arm64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-arm64",
+    "build:mac-x64": "bun build --compile --target=bun-darwin-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-x64",
+    "build:linux": "bun build --compile --target=bun-linux-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-linux-x64",
+    "build:all": "bun run build:win && bun run build:mac-arm64 && bun run build:mac-x64 && bun run build:linux"
+  },
   "engines": {
     "node": ">=18"
   },
