@@ -26,6 +26,7 @@ jobs:
           bun build --compile --target=bun-darwin-arm64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-arm64
           bun build --compile --target=bun-darwin-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-darwin-x64
           bun build --compile --target=bun-linux-x64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-linux-x64
+          bun build --compile --target=bun-linux-arm64 inquisitor/bin/inquisitor-mcp.mjs --outfile dist/inquisitor-mcp-linux-arm64
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

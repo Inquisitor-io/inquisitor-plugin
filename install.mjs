@@ -206,7 +206,9 @@ function findLocalBinary() {
         ? process.arch === 'arm64'
           ? ['inquisitor-mcp-darwin-arm64', 'inquisitor-mcp']
           : ['inquisitor-mcp-darwin-x64', 'inquisitor-mcp']
-        : ['inquisitor-mcp-linux-x64', 'inquisitor-mcp'];
+        : process.arch === 'arm64'
+          ? ['inquisitor-mcp-linux-arm64', 'inquisitor-mcp']
+          : ['inquisitor-mcp-linux-x64', 'inquisitor-mcp'];
 
   for (const name of candidates) {
     const full = path.join(distDir, name);

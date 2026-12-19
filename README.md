@@ -71,6 +71,7 @@ Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers
 - `inquisitor-mcp-darwin-arm64`
 - `inquisitor-mcp-darwin-x64`
 - `inquisitor-mcp-linux-x64`
+- `inquisitor-mcp-linux-arm64`
 
 ## Updating
 

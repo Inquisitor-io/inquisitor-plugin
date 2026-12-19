@@ -9,11 +9,22 @@ case "$OS" in
   Darwin)
     case "$ARCH" in
       arm64|aarch64) ASSET_NAME="inquisitor-mcp-darwin-arm64" ;;
-      *) ASSET_NAME="inquisitor-mcp-darwin-x64" ;;
+      x86_64|amd64) ASSET_NAME="inquisitor-mcp-darwin-x64" ;;
+      *)
+        echo "Unsupported macOS architecture: $ARCH" >&2
+        exit 1
+        ;;
     esac
     ;;
   Linux)
-    ASSET_NAME="inquisitor-mcp-linux-x64"
+    case "$ARCH" in
+      x86_64|amd64) ASSET_NAME="inquisitor-mcp-linux-x64" ;;
+      arm64|aarch64) ASSET_NAME="inquisitor-mcp-linux-arm64" ;;
+      *)
+        echo "Unsupported Linux architecture: $ARCH" >&2
+        exit 1
+        ;;
+    esac
     ;;
   *)
     echo "Unsupported OS: $OS. On Windows, run install.ps1." >&2
@@ -101,6 +112,43 @@ if [ "$ANY_FLAG" -eq 0 ]; then
   fi
 fi
 
+has_json_merger() {
+  command -v python3 >/dev/null 2>&1 || command -v jq >/dev/null 2>&1 || command -v node >/dev/null 2>&1
+}
+
+if [ "$OS" = "Darwin" ]; then
+  VSCODE_MCP="${HOME}/Library/Application Support/Code/User/mcp.json"
+else
+  VSCODE_MCP="${XDG_CONFIG_HOME:-${HOME}/.config}/Code/User/mcp.json"
+fi
+
+check_json_merge_prereqs() {
+  if has_json_merger; then
+    return 0
+  fi
+  local needs_merge=()
+  if [ "$SEL_ANTIGRAVITY" -eq 1 ] && [ -s "${HOME}/.gemini/config/plugins/inquisitor/mcp_config.json" ]; then
+    needs_merge+=("${HOME}/.gemini/config/plugins/inquisitor/mcp_config.json")
+  fi
+  if [ "$SEL_CLAUDE" -eq 1 ] && [ -s "${HOME}/.claude.json" ]; then
+    needs_merge+=("${HOME}/.claude.json")
+  fi
+  if [ "$SEL_COPILOT" -eq 1 ]; then
+    [ -s "${HOME}/.copilot/mcp-config.json" ] && needs_merge+=("${HOME}/.copilot/mcp-config.json")
+    [ -s "$VSCODE_MCP" ] && needs_merge+=("$VSCODE_MCP")
+  fi
+  if [ "${#needs_merge[@]}" -gt 0 ]; then
+    echo "Error: python3, jq, or node is required to safely merge existing JSON config file(s):" >&2
+    for f in "${needs_merge[@]}"; do
+      echo "  - $f" >&2
+    done
+    echo "Please install python3, jq, or node and re-run the installer." >&2
+    exit 1
+  fi
+}
+
+check_json_merge_prereqs
+
 BIN_DIR="${HOME}/.inquisitor/bin"
 BIN_DEST="${BIN_DIR}/inquisitor-mcp"
 mkdir -p "$BIN_DIR"
@@ -138,11 +186,45 @@ EOF
   fi
 }
 
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 upsert_json_mcp() {
   local file_path="$1"
   local root_key="$2"
   local server_type="${3:-}"
   mkdir -p "$(dirname "$file_path")"
+
+  if [ ! -s "$file_path" ]; then
+    local escaped_bin
+    escaped_bin="$(json_escape "$BIN_DEST")"
+    if [ -n "$server_type" ]; then
+      cat <<EOF > "$file_path"
+{
+  "${root_key}": {
+    "inquisitor": {
+      "type": "${server_type}",
+      "command": "${escaped_bin}",
+      "args": []
+    }
+  }
+}
+EOF
+    else
+      cat <<EOF > "$file_path"
+{
+  "${root_key}": {
+    "inquisitor": {
+      "command": "${escaped_bin}",
+      "args": []
+    }
+  }
+}
+EOF
+    fi
+    return 0
+  fi
 
   if command -v python3 >/dev/null 2>&1; then
     python3 - "$file_path" "$root_key" "$BIN_DEST" "$server_type" <<'PY'
@@ -164,6 +246,19 @@ with open(file_path, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 PY
+  elif command -v jq >/dev/null 2>&1; then
+    local tmp_file
+    tmp_file="$(mktemp)"
+    if [ -n "$server_type" ]; then
+      jq --arg root "$root_key" --arg cmd "$BIN_DEST" --arg type "$server_type" \
+        '.[$root] = ((.[$root] // {}) + {inquisitor: {type: $type, command: $cmd, args: []}})' \
+        "$file_path" > "$tmp_file"
+    else
+      jq --arg root "$root_key" --arg cmd "$BIN_DEST" \
+        '.[$root] = ((.[$root] // {}) + {inquisitor: {command: $cmd, args: []}})' \
+        "$file_path" > "$tmp_file"
+    fi
+    mv "$tmp_file" "$file_path"
   elif command -v node >/dev/null 2>&1; then
     node -e '
 const fs = require("fs");
@@ -180,7 +275,7 @@ data[rootKey].inquisitor = entry;
 fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
 ' "$file_path" "$root_key" "$BIN_DEST" "$server_type"
   else
-    echo "Warning: python3 or node is required to merge existing JSON config at $file_path" >&2
+    echo "Error: python3, jq, or node is required to merge existing JSON config at $file_path" >&2
     exit 1
   fi
 }
@@ -248,11 +343,6 @@ if [ "$SEL_COPILOT" -eq 1 ]; then
   rm -rf "${HOME}/.copilot/skills/inquisitor-learn"
   write_skill "${HOME}/.copilot/skills/inquisitor/SKILL.md"
   upsert_json_mcp "${HOME}/.copilot/mcp-config.json" "mcpServers" ""
-  if [ "$OS" = "Darwin" ]; then
-    VSCODE_MCP="${HOME}/Library/Application Support/Code/User/mcp.json"
-  else
-    VSCODE_MCP="${XDG_CONFIG_HOME:-${HOME}/.config}/Code/User/mcp.json"
-  fi
   upsert_json_mcp "$VSCODE_MCP" "servers" "stdio"
   echo "GitHub Copilot: installed skill, CLI MCP (${HOME}/.copilot/mcp-config.json), and VS Code MCP (${VSCODE_MCP})"
 fi
