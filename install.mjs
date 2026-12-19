@@ -136,16 +136,17 @@ function upsertJsonMcpServer(filePath, rootKey, serverConfig) {
   writeJson(filePath, config);
 }
 
-function upsertCodexToml(filePath, mcpBinPath) {
+function upsertCodexToml(filePath, mcpLaunch) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const existing = fs.existsSync(filePath)
     ? fs.readFileSync(filePath, 'utf8')
     : '';
 
+  const argsToml = mcpLaunch.args.map((a) => JSON.stringify(a)).join(', ');
   const sectionBlock = [
     '[mcp_servers.inquisitor]',
-    'command = "node"',
-    `args = [${JSON.stringify(mcpBinPath)}]`,
+    `command = ${JSON.stringify(mcpLaunch.command)}`,
+    `args = [${argsToml}]`,
   ].join('\n');
 
   const lines = existing ? existing.split(/\r?\n/) : [];
@@ -196,13 +197,43 @@ function getVsCodeMcpPath(homeDir) {
   return path.join(xdgConfig, 'Code', 'User', 'mcp.json');
 }
 
-function installMcpBridge(homeDir) {
-  const dest = path.join(homeDir, '.inquisitor', 'bin', 'inquisitor-mcp.mjs');
-  copyFileEnsuringDir(MCP_SRC_FILE, dest);
-  return dest;
+function findLocalBinary() {
+  const distDir = path.join(__dirname, 'dist');
+  const candidates =
+    process.platform === 'win32'
+      ? ['inquisitor-mcp-windows-x64.exe', 'inquisitor-mcp.exe']
+      : process.platform === 'darwin'
+        ? process.arch === 'arm64'
+          ? ['inquisitor-mcp-darwin-arm64', 'inquisitor-mcp']
+          : ['inquisitor-mcp-darwin-x64', 'inquisitor-mcp']
+        : process.arch === 'arm64'
+          ? ['inquisitor-mcp-linux-arm64', 'inquisitor-mcp']
+          : ['inquisitor-mcp-linux-x64', 'inquisitor-mcp'];
+
+  for (const name of candidates) {
+    const full = path.join(distDir, name);
+    if (fs.existsSync(full)) return full;
+  }
+  return null;
 }
 
-function installAntigravity(homeDir) {
+function installMcpBridge(homeDir) {
+  const localBinary = findLocalBinary();
+  if (localBinary) {
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    const dest = path.join(homeDir, '.inquisitor', 'bin', `inquisitor-mcp${ext}`);
+    copyFileEnsuringDir(localBinary, dest);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dest, 0o755);
+    }
+    return { command: dest, args: [], binPath: dest };
+  }
+  const dest = path.join(homeDir, '.inquisitor', 'bin', 'inquisitor-mcp.mjs');
+  copyFileEnsuringDir(MCP_SRC_FILE, dest);
+  return { command: 'node', args: [dest], binPath: dest };
+}
+
+function installAntigravity(homeDir, mcpLaunch) {
   const dest = path.join(homeDir, '.gemini', 'config', 'plugins', 'inquisitor');
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.rmSync(path.join(dest, 'skills', 'inquisitor-learn'), {
@@ -210,10 +241,20 @@ function installAntigravity(homeDir) {
     force: true,
   });
   fs.cpSync(PLUGIN_SRC_DIR, dest, { recursive: true, force: true });
+  if (mcpLaunch.command !== 'node') {
+    writeJson(path.join(dest, 'mcp_config.json'), {
+      mcpServers: {
+        inquisitor: {
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+        },
+      },
+    });
+  }
   console.log(`✓ Antigravity: installed plugin to ${dest}`);
 }
 
-function installClaude(homeDir, mcpBinPath) {
+function installClaude(homeDir, mcpLaunch) {
   fs.rmSync(path.join(homeDir, '.claude', 'skills', 'inquisitor-learn'), {
     recursive: true,
     force: true,
@@ -229,13 +270,13 @@ function installClaude(homeDir, mcpBinPath) {
 
   const claudeJson = path.join(homeDir, '.claude.json');
   upsertJsonMcpServer(claudeJson, 'mcpServers', {
-    command: 'node',
-    args: [mcpBinPath],
+    command: mcpLaunch.command,
+    args: mcpLaunch.args,
   });
   console.log(`✓ Claude Code: installed skill & registered MCP in ${claudeJson}`);
 }
 
-function installCodex(homeDir, mcpBinPath) {
+function installCodex(homeDir, mcpLaunch) {
   fs.rmSync(path.join(homeDir, '.codex', 'skills', 'inquisitor-learn'), {
     recursive: true,
     force: true,
@@ -250,11 +291,11 @@ function installCodex(homeDir, mcpBinPath) {
   copyFileEnsuringDir(SKILL_SRC_FILE, skillDest);
 
   const codexToml = path.join(homeDir, '.codex', 'config.toml');
-  upsertCodexToml(codexToml, mcpBinPath);
+  upsertCodexToml(codexToml, mcpLaunch);
   console.log(`✓ Codex: installed skill & registered MCP in ${codexToml}`);
 }
 
-function installCopilot(homeDir, mcpBinPath) {
+function installCopilot(homeDir, mcpLaunch) {
   fs.rmSync(path.join(homeDir, '.copilot', 'skills', 'inquisitor-learn'), {
     recursive: true,
     force: true,
@@ -270,15 +311,15 @@ function installCopilot(homeDir, mcpBinPath) {
 
   const copilotMcp = path.join(homeDir, '.copilot', 'mcp-config.json');
   upsertJsonMcpServer(copilotMcp, 'mcpServers', {
-    command: 'node',
-    args: [mcpBinPath],
+    command: mcpLaunch.command,
+    args: mcpLaunch.args,
   });
 
   const vscodeMcp = getVsCodeMcpPath(homeDir);
   upsertJsonMcpServer(vscodeMcp, 'servers', {
     type: 'stdio',
-    command: 'node',
-    args: [mcpBinPath],
+    command: mcpLaunch.command,
+    args: mcpLaunch.args,
   });
 
   console.log(
@@ -299,13 +340,13 @@ async function main() {
   }
 
   const homeDir = os.homedir();
-  const mcpBinPath = installMcpBridge(homeDir);
-  console.log(`✓ Installed MCP bridge to ${mcpBinPath}`);
+  const mcpLaunch = installMcpBridge(homeDir);
+  console.log(`✓ Installed MCP bridge to ${mcpLaunch.binPath}`);
 
-  if (selected.has('antigravity')) installAntigravity(homeDir);
-  if (selected.has('claude')) installClaude(homeDir, mcpBinPath);
-  if (selected.has('codex')) installCodex(homeDir, mcpBinPath);
-  if (selected.has('copilot')) installCopilot(homeDir, mcpBinPath);
+  if (selected.has('antigravity')) installAntigravity(homeDir, mcpLaunch);
+  if (selected.has('claude')) installClaude(homeDir, mcpLaunch);
+  if (selected.has('codex')) installCodex(homeDir, mcpLaunch);
+  if (selected.has('copilot')) installCopilot(homeDir, mcpLaunch);
 
   console.log('\nNext steps:');
   console.log('1. Restart or reload your IDE so it picks up the Inquisitor MCP server.');
