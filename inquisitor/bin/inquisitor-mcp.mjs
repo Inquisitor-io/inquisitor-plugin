@@ -393,12 +393,6 @@ const FALLBACK_TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
-    name: 'get_current_teaching_step',
-    description:
-      "Fetch the learner's current step (`objective` and `rubric`) from Inquisitor. Never reveal `objective` directly to the learner. Guide with hints and experiments without giving away answers until every `rubric` item is demonstrated.",
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
     name: 'complete_teaching_step',
     description:
       'Call only after the learner has demonstrated every `rubric` criterion for the current step. Advances to the next step or marks the target node Practiced and moves to the next node in the plan.',
@@ -434,10 +428,9 @@ const FALLBACK_TOOLS = [
   },
 ];
 
-const COACH_UI_URI = 'ui://inquisitor/coach.html';
 const PROJECT_UI_URI = 'ui://inquisitor/project.html';
 
-const COACH_UI_META = {
+const PROJECT_UI_META = {
   ui: { resourceUri: PROJECT_UI_URI },
   'ui/resourceUri': PROJECT_UI_URI,
   'com.google.antigravity/ui': {
@@ -445,14 +438,6 @@ const COACH_UI_META = {
       { type: 'aux_pane', title: 'Inquisitor' },
       { type: 'global', title: 'Inquisitor' },
     ],
-  },
-};
-
-const PROJECT_UI_META = {
-  ui: { resourceUri: PROJECT_UI_URI },
-  'ui/resourceUri': PROJECT_UI_URI,
-  'com.google.antigravity/ui': {
-    entrypoints: [{ type: 'aux_pane', title: 'Inquisitor' }],
   },
 };
 
@@ -666,9 +651,6 @@ const LOCAL_APP_TOOLS = [
 function enrichToolMeta(tools) {
   if (!Array.isArray(tools)) return tools;
   const mapped = tools.map(tool => {
-    if (tool?.name === 'get_current_teaching_step') {
-      return { ...tool, _meta: { ...(tool._meta ?? {}), ...COACH_UI_META } };
-    }
     if (tool?.name === 'project') {
       return { ...tool, _meta: { ...(tool._meta ?? {}), ...PROJECT_UI_META } };
     }
@@ -872,12 +854,6 @@ async function handleRequest(msg) {
       result: {
         resources: [
           {
-            uri: COACH_UI_URI,
-            name: 'Inquisitor Coach',
-            mimeType: 'text/html;profile=mcp-app',
-            _meta: { ui: { prefersBorder: false } },
-          },
-          {
             uri: PROJECT_UI_URI,
             name: 'Inquisitor Project',
             mimeType: 'text/html;profile=mcp-app',
@@ -891,7 +867,7 @@ async function handleRequest(msg) {
 
   if (msg.method === 'resources/read' && hasId) {
     const uri = msg.params?.uri;
-    if (uri === COACH_UI_URI || uri === PROJECT_UI_URI) {
+    if (uri === PROJECT_UI_URI) {
       try {
         const html = await readUiHtml('project.html', '/api/mcp-app/project');
         writeStdout({
@@ -1177,24 +1153,6 @@ async function handleRequest(msg) {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unable to load project UI state.';
           item.result.structuredContent = { error: message };
-        }
-      }
-      if (
-        msg.method === 'tools/call' &&
-        msg.params?.name === 'get_current_teaching_step' &&
-        item?.result &&
-        !item.result.structuredContent
-      ) {
-        const text = item.result.content?.[0]?.text;
-        if (typeof text === 'string') {
-          try {
-            const parsed = JSON.parse(text);
-            if (parsed && typeof parsed === 'object') {
-              item.result.structuredContent = parsed;
-            }
-          } catch {
-            // Keep plain text content
-          }
         }
       }
       writeStdout(item);
