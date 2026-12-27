@@ -52,6 +52,7 @@ Options:
   --claude        Install for Claude Code
   --codex         Install for Codex
   --copilot       Install for GitHub Copilot (VS Code + Copilot CLI)
+  --openclaw      Install for OpenClaw
   -h, --help      Show this help message
 "@
 }
@@ -66,11 +67,13 @@ foreach ($arg in $args) {
       [void]$Selected.Add('claude')
       [void]$Selected.Add('codex')
       [void]$Selected.Add('copilot')
+      [void]$Selected.Add('openclaw')
     }
     '--antigravity' { [void]$Selected.Add('antigravity') }
     '--claude' { [void]$Selected.Add('claude') }
     '--codex' { [void]$Selected.Add('codex') }
     '--copilot' { [void]$Selected.Add('copilot') }
+    '--openclaw' { [void]$Selected.Add('openclaw') }
     default {
       Write-Error "Unknown option: $arg"
       Show-Help
@@ -88,7 +91,7 @@ if ($Selected.Count -eq 0) {
   }
 
   if (-not $isInteractive) {
-    foreach ($k in @('antigravity', 'claude', 'codex', 'copilot')) { [void]$Selected.Add($k) }
+    foreach ($k in @('antigravity', 'claude', 'codex', 'copilot', 'openclaw')) { [void]$Selected.Add($k) }
   } else {
     Write-Host ""
     Write-Host "Select coding agents to configure for Inquisitor:"
@@ -97,23 +100,24 @@ if ($Selected.Count -eq 0) {
     Write-Host "  2) Claude Code"
     Write-Host "  3) Codex"
     Write-Host "  4) GitHub Copilot (VS Code + Copilot CLI)"
+    Write-Host "  5) OpenClaw"
     $answer = (Read-Host "`nEnter numbers separated by commas [0]").Trim()
 
     if (-not $answer -or $answer -eq '0' -or $answer.ToLower() -eq 'all') {
-      foreach ($k in @('antigravity', 'claude', 'codex', 'copilot')) { [void]$Selected.Add($k) }
+      foreach ($k in @('antigravity', 'claude', 'codex', 'copilot', 'openclaw')) { [void]$Selected.Add($k) }
     } else {
-      $map = @{ '1' = 'antigravity'; '2' = 'claude'; '3' = 'codex'; '4' = 'copilot' }
+      $map = @{ '1' = 'antigravity'; '2' = 'claude'; '3' = 'codex'; '4' = 'copilot'; '5' = 'openclaw' }
       foreach ($token in ($answer -split '[\s,]+')) {
         if (-not $token) { continue }
         if ($map.ContainsKey($token)) {
           [void]$Selected.Add($map[$token])
-        } elseif ($token.ToLower() -in @('antigravity', 'claude', 'codex', 'copilot')) {
+        } elseif ($token.ToLower() -in @('antigravity', 'claude', 'codex', 'copilot', 'openclaw')) {
           [void]$Selected.Add($token.ToLower())
         }
       }
       if ($Selected.Count -eq 0) {
         Write-Host "No valid selection recognized; defaulting to all agents."
-        foreach ($k in @('antigravity', 'claude', 'codex', 'copilot')) { [void]$Selected.Add($k) }
+        foreach ($k in @('antigravity', 'claude', 'codex', 'copilot', 'openclaw')) { [void]$Selected.Add($k) }
       }
     }
   }
@@ -278,6 +282,45 @@ if ($Selected.Contains('copilot')) {
     args = @()
   }
   Write-Host "GitHub Copilot: installed skill, CLI MCP ($copilotMcp), and VS Code MCP ($vscodeMcp)"
+}
+
+if ($Selected.Contains('openclaw')) {
+  $stateDir = if ($env:OPENCLAW_STATE_DIR) { $env:OPENCLAW_STATE_DIR } else { Join-Path $HomeDir '.openclaw' }
+  $skillPath = Join-Path $stateDir 'skills\inquisitor\SKILL.md'
+  Write-Utf8NoBom -Path $skillPath -Content $SkillContent
+
+  $openclawConfig = if ($env:OPENCLAW_CONFIG_PATH) { $env:OPENCLAW_CONFIG_PATH } else { Join-Path $stateDir 'openclaw.json' }
+  $registeredViaCli = $false
+  if (Get-Command openclaw -ErrorAction SilentlyContinue) {
+    $serverJson = (@{ command = $BinDest; args = @() } | ConvertTo-Json -Compress)
+    & openclaw mcp set inquisitor $serverJson | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $registeredViaCli = $true
+      Write-Host "OpenClaw: installed skill to $skillPath & registered MCP via openclaw CLI"
+    }
+  }
+
+  if (-not $registeredViaCli) {
+    $obj = $null
+    if (Test-Path $openclawConfig) {
+      $raw = (Get-Content -Raw -Path $openclawConfig).Trim()
+      if ($raw) { $obj = $raw | ConvertFrom-Json }
+    }
+    if (-not $obj) { $obj = New-Object PSObject }
+    if (-not $obj.PSObject.Properties['mcp'] -or -not $obj.mcp) {
+      $obj | Add-Member -NotePropertyName 'mcp' -NotePropertyValue (New-Object PSObject) -Force
+    }
+    if (-not $obj.mcp.PSObject.Properties['servers'] -or -not $obj.mcp.servers) {
+      $obj.mcp | Add-Member -NotePropertyName 'servers' -NotePropertyValue (New-Object PSObject) -Force
+    }
+    $serverObj = New-Object PSObject
+    $serverObj | Add-Member -NotePropertyName 'command' -NotePropertyValue $BinDest -Force
+    $serverObj | Add-Member -NotePropertyName 'args' -NotePropertyValue @() -Force
+    $obj.mcp.servers | Add-Member -NotePropertyName 'inquisitor' -NotePropertyValue $serverObj -Force
+    $json = ($obj | ConvertTo-Json -Depth 10) + "`n"
+    Write-Utf8NoBom -Path $openclawConfig -Content $json
+    Write-Host "OpenClaw: installed skill & registered MCP in $openclawConfig"
+  }
 }
 
 Write-Host ""

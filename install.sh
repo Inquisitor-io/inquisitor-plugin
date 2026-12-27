@@ -52,6 +52,7 @@ Options:
   --claude        Install for Claude Code
   --codex         Install for Codex
   --copilot       Install for GitHub Copilot (VS Code + Copilot CLI)
+  --openclaw      Install for OpenClaw
   -h, --help      Show this help message
 EOF
 }
@@ -60,17 +61,19 @@ SEL_ANTIGRAVITY=0
 SEL_CLAUDE=0
 SEL_CODEX=0
 SEL_COPILOT=0
+SEL_OPENCLAW=0
 ANY_FLAG=0
 
 for arg in "$@"; do
   case "$arg" in
     -h|--help) show_help; exit 0 ;;
     --all)
-      SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1; ANY_FLAG=1 ;;
+      SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1; SEL_OPENCLAW=1; ANY_FLAG=1 ;;
     --antigravity) SEL_ANTIGRAVITY=1; ANY_FLAG=1 ;;
     --claude) SEL_CLAUDE=1; ANY_FLAG=1 ;;
     --codex) SEL_CODEX=1; ANY_FLAG=1 ;;
     --copilot) SEL_COPILOT=1; ANY_FLAG=1 ;;
+    --openclaw) SEL_OPENCLAW=1; ANY_FLAG=1 ;;
     *)
       echo "Unknown option: $arg" >&2
       show_help
@@ -81,7 +84,7 @@ done
 
 if [ "$ANY_FLAG" -eq 0 ]; then
   if [ ! -t 0 ]; then
-    SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1
+    SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1; SEL_OPENCLAW=1
   else
     echo ""
     echo "Select coding agents to configure for Inquisitor:"
@@ -90,11 +93,12 @@ if [ "$ANY_FLAG" -eq 0 ]; then
     echo "  2) Claude Code"
     echo "  3) Codex"
     echo "  4) GitHub Copilot (VS Code + Copilot CLI)"
+    echo "  5) OpenClaw"
     printf "\nEnter numbers separated by commas [0]: "
     read -r answer || answer=""
     answer="$(echo "$answer" | tr '[:upper:]' '[:lower:]' | xargs)"
     if [ -z "$answer" ] || [ "$answer" = "0" ] || [ "$answer" = "all" ]; then
-      SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1
+      SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1; SEL_OPENCLAW=1
     else
       for token in $(echo "$answer" | tr ',' ' '); do
         case "$token" in
@@ -102,11 +106,12 @@ if [ "$ANY_FLAG" -eq 0 ]; then
           2|claude) SEL_CLAUDE=1 ;;
           3|codex) SEL_CODEX=1 ;;
           4|copilot) SEL_COPILOT=1 ;;
+          5|openclaw) SEL_OPENCLAW=1 ;;
         esac
       done
-      if [ "$SEL_ANTIGRAVITY$SEL_CLAUDE$SEL_CODEX$SEL_COPILOT" = "0000" ]; then
+      if [ "$SEL_ANTIGRAVITY$SEL_CLAUDE$SEL_CODEX$SEL_COPILOT$SEL_OPENCLAW" = "00000" ]; then
         echo "No valid selection recognized; defaulting to all agents."
-        SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1
+        SEL_ANTIGRAVITY=1; SEL_CLAUDE=1; SEL_CODEX=1; SEL_COPILOT=1; SEL_OPENCLAW=1
       fi
     fi
   fi
@@ -122,6 +127,9 @@ else
   VSCODE_MCP="${XDG_CONFIG_HOME:-${HOME}/.config}/Code/User/mcp.json"
 fi
 
+OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-${HOME}/.openclaw}"
+OPENCLAW_CONFIG="${OPENCLAW_CONFIG_PATH:-${OPENCLAW_STATE_DIR}/openclaw.json}"
+
 check_json_merge_prereqs() {
   if has_json_merger; then
     return 0
@@ -136,6 +144,9 @@ check_json_merge_prereqs() {
   if [ "$SEL_COPILOT" -eq 1 ]; then
     [ -s "${HOME}/.copilot/mcp-config.json" ] && needs_merge+=("${HOME}/.copilot/mcp-config.json")
     [ -s "$VSCODE_MCP" ] && needs_merge+=("$VSCODE_MCP")
+  fi
+  if [ "$SEL_OPENCLAW" -eq 1 ] && [ -s "$OPENCLAW_CONFIG" ] && ! command -v openclaw >/dev/null 2>&1; then
+    needs_merge+=("$OPENCLAW_CONFIG")
   fi
   if [ "${#needs_merge[@]}" -gt 0 ]; then
     echo "Error: python3, jq, or node is required to safely merge existing JSON config file(s):" >&2
@@ -345,6 +356,74 @@ if [ "$SEL_COPILOT" -eq 1 ]; then
   upsert_json_mcp "${HOME}/.copilot/mcp-config.json" "mcpServers" ""
   upsert_json_mcp "$VSCODE_MCP" "servers" "stdio"
   echo "GitHub Copilot: installed skill, CLI MCP (${HOME}/.copilot/mcp-config.json), and VS Code MCP (${VSCODE_MCP})"
+fi
+
+if [ "$SEL_OPENCLAW" -eq 1 ]; then
+  write_skill "${OPENCLAW_STATE_DIR}/skills/inquisitor/SKILL.md"
+  OPENCLAW_MCP_JSON="$(printf '{"command":"%s","args":[]}' "$(json_escape "$BIN_DEST")")"
+  if command -v openclaw >/dev/null 2>&1 && openclaw mcp set inquisitor "$OPENCLAW_MCP_JSON" >/dev/null 2>&1; then
+    echo "OpenClaw: installed skill to ${OPENCLAW_STATE_DIR}/skills/inquisitor/SKILL.md & registered MCP via openclaw CLI"
+  else
+    mkdir -p "$(dirname "$OPENCLAW_CONFIG")"
+    if [ ! -s "$OPENCLAW_CONFIG" ]; then
+      escaped_bin="$(json_escape "$BIN_DEST")"
+      cat <<EOF > "$OPENCLAW_CONFIG"
+{
+  "mcp": {
+    "servers": {
+      "inquisitor": {
+        "command": "${escaped_bin}",
+        "args": []
+      }
+    }
+  }
+}
+EOF
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 - "$OPENCLAW_CONFIG" "$BIN_DEST" <<'PY'
+import json, os, sys
+file_path, bin_dest = sys.argv[1:3]
+data = {}
+if os.path.exists(file_path):
+    with open(file_path, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+        if raw:
+            data = json.loads(raw)
+if not isinstance(data.get("mcp"), dict):
+    data["mcp"] = {}
+if not isinstance(data["mcp"].get("servers"), dict):
+    data["mcp"]["servers"] = {}
+data["mcp"]["servers"]["inquisitor"] = {"command": bin_dest, "args": []}
+with open(file_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PY
+    elif command -v jq >/dev/null 2>&1; then
+      tmp_file="$(mktemp)"
+      jq --arg cmd "$BIN_DEST" \
+        '.mcp = ((.mcp // {}) | .servers = ((.servers // {}) + {inquisitor: {command: $cmd, args: []}}))' \
+        "$OPENCLAW_CONFIG" > "$tmp_file"
+      mv "$tmp_file" "$OPENCLAW_CONFIG"
+    elif command -v node >/dev/null 2>&1; then
+      node -e '
+const fs = require("fs");
+const [filePath, binDest] = process.argv.slice(1);
+let data = {};
+if (fs.existsSync(filePath)) {
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  if (raw) data = JSON.parse(raw);
+}
+if (!data.mcp || typeof data.mcp !== "object") data.mcp = {};
+if (!data.mcp.servers || typeof data.mcp.servers !== "object") data.mcp.servers = {};
+data.mcp.servers.inquisitor = { command: binDest, args: [] };
+fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
+' "$OPENCLAW_CONFIG" "$BIN_DEST"
+    else
+      echo "Error: openclaw, python3, jq, or node is required to merge existing JSON config at $OPENCLAW_CONFIG" >&2
+      exit 1
+    fi
+    echo "OpenClaw: installed skill & registered MCP in ${OPENCLAW_CONFIG}"
+  fi
 fi
 
 echo ""

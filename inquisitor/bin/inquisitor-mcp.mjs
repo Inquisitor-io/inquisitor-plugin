@@ -39,7 +39,7 @@ const CRED_DIR = path.join(os.homedir(), '.inquisitor');
 const CRED_FILE = path.join(CRED_DIR, 'credentials.json');
 
 let sessionId = null;
-let authPromise = null;
+let activeAuth = null;
 let lastActiveProjectId = null;
 let lastKnownProjectState = null;
 const reqMetaById = new Map();
@@ -85,47 +85,149 @@ function clearApiKey() {
 }
 
 function openBrowser(url) {
-  try {
-    if (process.platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], {
-        detached: true,
-        stdio: 'ignore',
-      }).unref();
-    } else if (process.platform === 'darwin') {
-      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-    } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ launched: true });
+    }, 400);
+
+    try {
+      let child;
+      if (process.platform === 'win32') {
+        child = spawn('rundll32', ['url.dll,FileProtocolHandler', url], {
+          detached: true,
+          stdio: 'ignore',
+        });
+      } else if (process.platform === 'darwin') {
+        child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+      } else {
+        child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+      }
+
+      child.once('error', (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        process.stderr.write(
+          `[inquisitor-mcp] Could not launch browser automatically (${msg}). Open this URL manually: ${url}\n`,
+        );
+        finish({ launched: false, error: msg });
+      });
+
+      child.once('exit', (code) => {
+        if (code && code !== 0) {
+          const msg = `Browser launcher exited with code ${code}`;
+          process.stderr.write(
+            `[inquisitor-mcp] Could not launch browser automatically (${msg}). Open this URL manually: ${url}\n`,
+          );
+          finish({ launched: false, error: msg });
+        }
+      });
+
+      child.unref();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `[inquisitor-mcp] Could not launch browser automatically (${msg}). Open this URL manually: ${url}\n`,
+      );
+      finish({ launched: false, error: msg });
     }
-  } catch {
-    // ignore browser spawn errors
-  }
+  });
 }
 
-function authenticateViaBrowser() {
-  if (authPromise) return authPromise;
+function buildAuthRequiredResponse(id, session) {
+  const reason = session.launchError
+    ? `Automatic browser launch was blocked or failed (${session.launchError}).`
+    : 'Automatic browser launch is not available in this environment.';
+  return {
+    jsonrpc: '2.0',
+    id,
+    result: {
+      isError: false,
+      content: [
+        {
+          type: 'text',
+          text: `Inquisitor authorization is required. ${reason}\n\nOpen this URL in your browser to sign in and connect your IDE (the local callback listener is active):\n${session.connectUrl}\n\nOnce the browser confirms "Your IDE is connected", retry your previous request.`,
+        },
+      ],
+      structuredContent: {
+        status: 'authorization_required',
+        authorizationUrl: session.connectUrl,
+        callbackUrl: session.callbackUrl,
+        browserLaunchBlocked: !session.launched,
+        ...(session.launchError ? { launchError: session.launchError } : {}),
+      },
+    },
+  };
+}
 
-  authPromise = new Promise((resolve, reject) => {
-    let settled = false;
-    const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
-      if (reqUrl.pathname !== '/callback') {
-        res.writeHead(404);
-        res.end('Not found');
-        return;
-      }
+function startOrReuseAuthSession() {
+  if (activeAuth) return activeAuth.ready;
 
-      const key = reqUrl.searchParams.get('key');
-      if (!key) {
-        res.writeHead(400, { 'Content-Type': 'text/html' });
-        res.end('<h3>Missing key. Please return to Inquisitor and try again.</h3>');
-        return;
-      }
+  let resolveAuth;
+  let rejectAuth;
+  const completion = new Promise((resolve, reject) => {
+    resolveAuth = resolve;
+    rejectAuth = reject;
+  });
+  completion.catch(() => {});
 
-      writeApiKey(key);
-      sessionId = null;
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(
-        `<!doctype html>
+  let settled = false;
+  let server;
+  let timer;
+
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    try {
+      server?.close();
+    } catch {
+      // ignore
+    }
+    if (activeAuth?.server === server) {
+      activeAuth = null;
+    }
+  };
+
+  const sessionState = {
+    connectUrl: '',
+    callbackUrl: '',
+    launched: false,
+    launchError: undefined,
+    server: null,
+    promise: completion,
+    ready: null,
+  };
+
+  server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (reqUrl.pathname === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'awaiting_callback' }));
+      return;
+    }
+    if (reqUrl.pathname !== '/callback') {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+
+    const key = reqUrl.searchParams.get('key');
+    if (!key) {
+      res.writeHead(400, { 'Content-Type': 'text/html' });
+      res.end('<h3>Missing key. Please return to Inquisitor and try again.</h3>');
+      return;
+    }
+
+    writeApiKey(key);
+    sessionId = null;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(
+      `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -184,43 +286,75 @@ function authenticateViaBrowser() {
   </main>
 </body>
 </html>`,
-      );
+    );
 
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        server.close();
-        authPromise = null;
-        resolve(key);
-      }
+    if (!settled) {
+      settled = true;
+      cleanup();
+      writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      resolveAuth(key);
+    }
+  });
+
+  sessionState.server = server;
+  activeAuth = sessionState;
+
+  timer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      const url = sessionState.connectUrl;
+      cleanup();
+      rejectAuth(
+        new Error(
+          url
+            ? `Timed out waiting for Inquisitor browser authorization. Open this URL manually to sign in: ${url}`
+            : 'Timed out waiting for Inquisitor browser authorization.',
+        ),
+      );
+    }
+  }, 300_000);
+
+  sessionState.ready = new Promise((resolveReady, rejectReady) => {
+    server.once('error', (err) => {
+      cleanup();
+      rejectReady(err);
+      rejectAuth(err);
     });
 
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        server.close();
-        authPromise = null;
-        reject(new Error('Timed out waiting for Inquisitor browser authorization.'));
-      }
-    }, 120_000);
-
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(0, '127.0.0.1', async () => {
       const address = server.address();
       if (!address || typeof address === 'string') {
-        clearTimeout(timer);
-        server.close();
-        authPromise = null;
-        reject(new Error('Failed to start local callback server.'));
+        const err = new Error('Failed to start local callback server.');
+        cleanup();
+        rejectReady(err);
+        rejectAuth(err);
         return;
       }
-      const callbackUrl = `http://127.0.0.1:${address.port}/callback`;
-      const connectUrl = `${WEB_URL.replace(/\/$/, '')}/connect-ide?callback=${encodeURIComponent(callbackUrl)}`;
-      process.stderr.write(`[inquisitor-mcp] Opening browser for authorization: ${connectUrl}\n`);
-      openBrowser(connectUrl);
+      sessionState.callbackUrl = `http://127.0.0.1:${address.port}/callback`;
+      sessionState.connectUrl = `${WEB_URL.replace(/\/$/, '')}/connect-ide?callback=${encodeURIComponent(sessionState.callbackUrl)}`;
+      process.stderr.write(
+        `[inquisitor-mcp] Auth callback listening on ${sessionState.callbackUrl}\n`,
+      );
+      process.stderr.write(
+        `[inquisitor-mcp] Opening browser for authorization: ${sessionState.connectUrl}\n`,
+      );
+      const launch = await openBrowser(sessionState.connectUrl);
+      sessionState.launched = launch.launched;
+      sessionState.launchError = launch.error;
+      resolveReady(sessionState);
     });
   });
 
-  return authPromise;
+  return sessionState.ready;
+}
+
+async function authenticateOrRequestAuth() {
+  const session = await startOrReuseAuthSession();
+  if (!session.launched) {
+    return { status: 'required', session };
+  }
+  const apiKey = await session.promise;
+  return { status: 'authenticated', apiKey };
 }
 
 function parseMcpResponseBody(text, contentType) {
@@ -956,8 +1090,12 @@ async function handleRequest(msg) {
 
   try {
     if (msg.method === 'tools/call' && !apiKey) {
-      apiKey = await authenticateViaBrowser();
-      writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      const auth = await authenticateOrRequestAuth();
+      if (auth.status === 'required') {
+        writeStdout(buildAuthRequiredResponse(msg.id, auth.session));
+        return;
+      }
+      apiKey = auth.apiKey;
     }
 
     if (msg.method === 'tools/call' && !sessionId) {
@@ -976,8 +1114,12 @@ async function handleRequest(msg) {
       );
       if (initRes.status === 401) {
         clearApiKey();
-        apiKey = await authenticateViaBrowser();
-        writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+        const auth = await authenticateOrRequestAuth();
+        if (auth.status === 'required') {
+          writeStdout(buildAuthRequiredResponse(msg.id, auth.session));
+          return;
+        }
+        apiKey = auth.apiKey;
         await postToBackend(
           {
             jsonrpc: '2.0',
@@ -998,8 +1140,12 @@ async function handleRequest(msg) {
 
     if (res.status === 401 && msg.method === 'tools/call') {
       clearApiKey();
-      apiKey = await authenticateViaBrowser();
-      writeStdout({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      const auth = await authenticateOrRequestAuth();
+      if (auth.status === 'required') {
+        writeStdout(buildAuthRequiredResponse(msg.id, auth.session));
+        return;
+      }
+      apiKey = auth.apiKey;
       sessionId = null;
       await postToBackend(
         {

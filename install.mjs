@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,7 @@ const AGENTS = [
   { key: 'claude', label: 'Claude Code' },
   { key: 'codex', label: 'Codex' },
   { key: 'copilot', label: 'GitHub Copilot (VS Code + Copilot CLI)' },
+  { key: 'openclaw', label: 'OpenClaw' },
 ];
 
 function printHelp() {
@@ -34,6 +36,7 @@ Options:
   --claude        Install for Claude Code
   --codex         Install for Codex
   --copilot       Install for GitHub Copilot (VS Code + Copilot CLI)
+  --openclaw      Install for OpenClaw
   -h, --help      Show this help message
 `);
 }
@@ -54,6 +57,8 @@ function parseFlags(argv) {
       selected.add('codex');
     } else if (arg === '--copilot') {
       selected.add('copilot');
+    } else if (arg === '--openclaw') {
+      selected.add('openclaw');
     } else {
       console.error(`Unknown option: ${arg}`);
       printHelp();
@@ -327,6 +332,48 @@ function installCopilot(homeDir, mcpLaunch) {
   );
 }
 
+function upsertNestedJsonMcpServer(filePath, keyPath, serverConfig) {
+  const config = readJsonOrEmpty(filePath);
+  let target = config;
+  for (const key of keyPath) {
+    if (!target[key] || typeof target[key] !== 'object' || Array.isArray(target[key])) {
+      target[key] = {};
+    }
+    target = target[key];
+  }
+  target.inquisitor = serverConfig;
+  writeJson(filePath, config);
+}
+
+function installOpenClaw(homeDir, mcpLaunch) {
+  const stateDir = process.env.OPENCLAW_STATE_DIR || path.join(homeDir, '.openclaw');
+  const skillDest = path.join(stateDir, 'skills', 'inquisitor', 'SKILL.md');
+  copyFileEnsuringDir(SKILL_SRC_FILE, skillDest);
+
+  const serverConfig = {
+    command: mcpLaunch.command,
+    args: mcpLaunch.args,
+  };
+
+  const openclawConfig =
+    process.env.OPENCLAW_CONFIG_PATH || path.join(stateDir, 'openclaw.json');
+
+  try {
+    execFileSync(
+      'openclaw',
+      ['mcp', 'set', 'inquisitor', JSON.stringify(serverConfig)],
+      { stdio: 'pipe' },
+    );
+    console.log(`✓ OpenClaw: installed skill to ${skillDest} & registered MCP via openclaw CLI`);
+    return;
+  } catch {
+    // Fall back to updating openclaw.json directly
+  }
+
+  upsertNestedJsonMcpServer(openclawConfig, ['mcp', 'servers'], serverConfig);
+  console.log(`✓ OpenClaw: installed skill & registered MCP in ${openclawConfig}`);
+}
+
 async function main() {
   const major = Number.parseInt(process.versions.node.split('.')[0], 10);
   if (major < 18) {
@@ -347,6 +394,7 @@ async function main() {
   if (selected.has('claude')) installClaude(homeDir, mcpLaunch);
   if (selected.has('codex')) installCodex(homeDir, mcpLaunch);
   if (selected.has('copilot')) installCopilot(homeDir, mcpLaunch);
+  if (selected.has('openclaw')) installOpenClaw(homeDir, mcpLaunch);
 
   console.log('\nNext steps:');
   console.log('1. Restart or reload your IDE so it picks up the Inquisitor MCP server.');

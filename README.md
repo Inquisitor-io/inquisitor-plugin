@@ -1,6 +1,6 @@
 # Inquisitor Plugin
 
-Installs the **Inquisitor** MCP bridge and `/inquisitor` skill for **Antigravity**, **Claude Code**, **Codex**, and **GitHub Copilot** (VS Code + Copilot CLI).
+Installs the **Inquisitor** MCP bridge and `/inquisitor` skill for **Antigravity**, **Claude Code**, **Codex**, **GitHub Copilot** (VS Code + Copilot CLI), and **OpenClaw**.
 
 ## Quick Install (No Node Required)
 
@@ -42,6 +42,7 @@ npx github:Inquisitor-io/inquisitor-plugin --antigravity
 npx github:Inquisitor-io/inquisitor-plugin --claude
 npx github:Inquisitor-io/inquisitor-plugin --codex
 npx github:Inquisitor-io/inquisitor-plugin --copilot
+npx github:Inquisitor-io/inquisitor-plugin --openclaw
 ```
 
 If you cloned the repo locally:
