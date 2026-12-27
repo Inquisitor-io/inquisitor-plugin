@@ -33,7 +33,6 @@ function resolveEndpointUrl(envName, defaultUrl) {
 }
 
 const MCP_URL = resolveEndpointUrl('INQUISITOR_MCP_URL', DEFAULT_MCP_URL);
-const API_BASE = MCP_URL.replace(/\/mcp\/?$/, '');
 const WEB_URL = resolveEndpointUrl('INQUISITOR_WEB_URL', DEFAULT_WEB_URL);
 const CRED_DIR = path.join(os.homedir(), '.inquisitor');
 const CRED_FILE = path.join(CRED_DIR, 'credentials.json');
@@ -41,19 +40,6 @@ const CRED_FILE = path.join(CRED_DIR, 'credentials.json');
 let sessionId = null;
 let activeAuth = null;
 let lastActiveProjectId = null;
-let lastKnownProjectState = null;
-const reqMetaById = new Map();
-const stageGoalsByKey = new Map();
-
-const KNOWN_SCALE_IDS = new Set([
-  'fast-matching',
-  'exclusive-offers',
-  'live-updates',
-  'retry-safe',
-  'rate-limiting',
-  'edge-caching',
-  'consistent-routing',
-]);
 
 function readApiKey() {
   try {
@@ -465,218 +451,144 @@ const COACH_UI_META = {
 const PROJECT_UI_META = {
   ui: { resourceUri: PROJECT_UI_URI },
   'ui/resourceUri': PROJECT_UI_URI,
-};
-
-const LOCAL_PROJECT_FALLBACK_STATE = {
-  projectId: '',
-  title: 'Inquisitor Project',
-  counterLabel: 'events',
-  rank: 'Vibe Coder',
-  stageIndex: 0,
-  totalStages: 1,
-  completed: false,
-  requirements: [],
-  stage: {
-    id: 'waiting',
-    index: 0,
-    name: 'Connecting',
-    headline: 'Waiting for live project state from Inquisitor…',
-    guidance: 'Start or continue a /inquisitor-learn session in chat to sync your active project.',
-    issue: null,
-    overloaded: false,
-    scene: { activeUsers: 0, traffic: 0, latencyMs: 0, architecture: [] },
-    goals: [],
+  'com.google.antigravity/ui': {
+    entrypoints: [{ type: 'aux_pane', title: 'Inquisitor' }],
   },
 };
 
 async function fetchProductProjects(apiKey) {
-  if (!apiKey) return [];
-  try {
-    const res = await fetch(`${API_BASE}/api/v1/learning-graph`, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const nodes = Array.isArray(data?.nodes) ? data.nodes : Array.isArray(data) ? data : [];
-    return nodes
-      .filter(n => n && typeof n.projectId === 'string' && n.projectId.trim())
-      .map(n => ({
-        id: n.id ?? n.projectId,
-        projectId: n.projectId,
-        label: n.label ?? n.title ?? n.projectId,
-      }));
-  } catch {
-    return [];
+  if (!apiKey) {
+    throw new Error('Inquisitor authorization required. Sign in to list projects.');
   }
-}
-
-function toSpoilerFreeState(agentResult) {
-  if (!agentResult || typeof agentResult !== 'object' || !agentResult.stage) return null;
-  const s = agentResult.stage;
-  const stageIdx = s.index ?? 0;
-  const reqs = [];
-  const discoveredIds = Array.isArray(agentResult.requirements?.discoveredIds)
-    ? agentResult.requirements.discoveredIds
-    : [];
-  const undiscovered = Array.isArray(agentResult.requirements?.undiscovered)
-    ? agentResult.requirements.undiscovered
-    : [];
-
-  for (const r of undiscovered) {
-    if (r?.id) {
-      reqMetaById.set(r.id, { kind: r.kind ?? 'scale', text: r.text ?? r.id });
-    }
-  }
-
-  for (const id of discoveredIds) {
-    const meta = reqMetaById.get(id);
-    const kind = meta?.kind ?? (KNOWN_SCALE_IDS.has(id) ? 'scale' : 'feature');
-    reqs.push({
-      id,
-      kind,
-      text: meta?.text ?? id,
-      tag: kind === 'scale' ? 'Scale' : s.name,
-      status: 'discovered',
-    });
-  }
-  for (const r of undiscovered) {
-    reqs.push({ id: r.id, kind: r.kind ?? 'scale', status: 'undiscovered' });
-  }
-
-  const stageKey = `${agentResult.projectId ?? 'default'}:${stageIdx}`;
-  if (!stageGoalsByKey.has(stageKey)) {
-    stageGoalsByKey.set(stageKey, new Map());
-  }
-  const cachedGoals = stageGoalsByKey.get(stageKey);
-  const activeGoalIds = new Set();
-  for (const g of agentResult.activeGoals ?? []) {
-    if (g?.id) {
-      activeGoalIds.add(g.id);
-      cachedGoals.set(g.id, { id: g.id, text: g.text });
-    }
-  }
-  const goals = Array.from(cachedGoals.values()).map(g => ({
-    id: g.id,
-    text: g.text,
-    done: !activeGoalIds.has(g.id),
-  }));
-
-  const isOverloaded = Boolean(s.issue);
-  const stripHtml = str => (typeof str === 'string' ? str.replace(/<[^>]+>/g, '') : null);
-
-  const basicArchitecture =
-    stageIdx > 0
-      ? [
-          { id: 'clients', label: 'Client', icon: 'client', sub: 'Mobile / App', to: ['api'] },
-          { id: 'api', label: 'Server', icon: 'server', sub: 'Ride API', to: ['db'] },
-          { id: 'db', label: 'DB', icon: 'db', sub: 'Trips DB', overloaded: isOverloaded },
-        ]
-      : [];
-
-  return {
-    projectId: agentResult.projectId,
-    title: agentResult.title,
-    projectType: agentResult.projectType,
-    counterLabel: agentResult.projectId === 'ride-dispatch' ? 'rides completed' : 'requests routed',
-    rank: stageIdx === 0 ? 'Vibe Coder' : 'Builder',
-    stageIndex: stageIdx,
-    totalStages: 6,
-    completed: Boolean(agentResult.completed),
-    requirements: reqs,
-    stage: {
-      id: s.id,
-      index: stageIdx,
-      name: s.name,
-      headline: s.headline,
-      guidance: stripHtml(s.guidance),
-      issue: stripHtml(s.issue),
-      overloaded: isOverloaded,
-      scene: {
-        activeUsers: stageIdx === 0 ? 0 : isOverloaded ? 10000 : 100,
-        traffic: stageIdx === 0 ? 0 : isOverloaded ? 2500 : 20,
-        latencyMs: stageIdx === 0 ? 0 : isOverloaded ? 1420 : 18,
-        architecture: basicArchitecture,
-      },
-      goals,
+  await ensureMcpSession(apiKey);
+  const res = await postToBackend(
+    {
+      jsonrpc: '2.0',
+      id: '__list_projects__',
+      method: 'tools/call',
+      params: { name: 'list_projects', arguments: {} },
     },
-  };
-}
-
-async function resolveActiveProjectIdFromMcp(apiKey) {
-  if (!apiKey) return '';
-  try {
-    if (!sessionId) {
-      await postToBackend(
-        {
-          jsonrpc: '2.0',
-          id: '__init_resolve__',
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-03-26',
-            capabilities: {},
-            clientInfo: { name: 'inquisitor-mcp-wrapper', version: '0.1.0' },
-          },
-        },
-        apiKey,
-      );
-    }
-    const res = await postToBackend(
-      {
-        jsonrpc: '2.0',
-        id: '__resolve_project__',
-        method: 'tools/call',
-        params: { name: 'project', arguments: { operation: 'get_step', payload: {} } },
-      },
-      apiKey,
+    apiKey,
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Failed to list projects (HTTP ${res.status}): ${errText || res.statusText}`,
     );
-    if (!res.ok) return '';
-    const bodyText = await res.text();
-    const responses = parseMcpResponseBody(bodyText, res.headers.get('content-type') ?? '');
-    for (const item of responses) {
-      const text = item?.result?.content?.[0]?.text;
-      if (typeof text === 'string') {
-        const parsed = JSON.parse(text);
-        if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
-          lastActiveProjectId = parsed.projectId.trim();
-          const derived = toSpoilerFreeState(parsed);
-          if (derived) lastKnownProjectState = derived;
-          return lastActiveProjectId;
-        }
-      }
-    }
-  } catch {
-    // ignore
   }
-  return '';
+  const bodyText = await res.text();
+  const responses = parseMcpResponseBody(bodyText, res.headers.get('content-type') ?? '');
+  const item = responses[0];
+  if (!item) {
+    throw new Error('Empty response received from list_projects.');
+  }
+  if (item.error) {
+    throw new Error(item.error.message || 'list_projects returned an RPC error.');
+  }
+  if (item.result?.isError) {
+    const errText = item.result.content?.[0]?.text;
+    throw new Error(errText || 'list_projects returned an error.');
+  }
+  const structured = item.result?.structuredContent;
+  if (Array.isArray(structured)) {
+    return structured;
+  }
+  const text = item.result?.content?.[0]?.text;
+  if (typeof text === 'string' && text.trim()) {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      return parsed;
+    }
+  }
+  throw new Error('Invalid project list returned by Inquisitor backend.');
 }
 
-async function fetchLearnerProjectState(requestedProjectId, apiKey, skipMcpFallback = false) {
-  if (!apiKey) return LOCAL_PROJECT_FALLBACK_STATE;
-  let projectId = typeof requestedProjectId === 'string' ? requestedProjectId.trim() : '';
-  if (!projectId) {
-    projectId = lastActiveProjectId || (await resolveActiveProjectIdFromMcp(apiKey));
+async function ensureMcpSession(apiKey) {
+  if (sessionId) return;
+  const initRes = await postToBackend(
+    {
+      jsonrpc: '2.0',
+      id: '__init__',
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'inquisitor-mcp-wrapper', version: '0.1.0' },
+      },
+    },
+    apiKey,
+  );
+  if (!initRes.ok) {
+    const errText = await initRes.text().catch(() => '');
+    throw new Error(
+      `Failed to initialize Inquisitor MCP session (HTTP ${initRes.status}): ${errText || initRes.statusText}`,
+    );
   }
-  if (!projectId) {
-    const projects = await fetchProductProjects(apiKey);
-    projectId = projects[0]?.projectId ?? 'ride-dispatch';
+}
+
+async function fetchLearnerProjectState(requestedProjectId, apiKey) {
+  if (!apiKey) {
+    throw new Error('Inquisitor authorization required. Sign in to load project state.');
   }
-  try {
-    const res = await fetch(`${API_BASE}/api/v1/projects/${encodeURIComponent(projectId)}/state`, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-    });
-    if (res.ok) {
-      lastActiveProjectId = projectId;
-      const json = await res.json();
-      lastKnownProjectState = json;
-      return json;
+  const explicitProjectId =
+    typeof requestedProjectId === 'string' && requestedProjectId.trim()
+      ? requestedProjectId.trim()
+      : lastActiveProjectId || null;
+
+  await ensureMcpSession(apiKey);
+
+  const args = explicitProjectId ? { projectId: explicitProjectId } : {};
+  const res = await postToBackend(
+    {
+      jsonrpc: '2.0',
+      id: '__get_project_ui_state__',
+      method: 'tools/call',
+      params: { name: 'get_project_ui_state', arguments: args },
+    },
+    apiKey,
+  );
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Failed to fetch project UI state (HTTP ${res.status}): ${errText || res.statusText}`,
+    );
+  }
+
+  const bodyText = await res.text();
+  const responses = parseMcpResponseBody(bodyText, res.headers.get('content-type') ?? '');
+  const item = responses[0];
+  if (!item) {
+    throw new Error('Empty response received from get_project_ui_state.');
+  }
+  if (item.error) {
+    throw new Error(item.error.message || 'get_project_ui_state returned an RPC error.');
+  }
+  if (item.result?.isError) {
+    const errText = item.result.content?.[0]?.text;
+    throw new Error(errText || 'get_project_ui_state returned an error.');
+  }
+
+  const structured = item.result?.structuredContent;
+  if (structured && typeof structured === 'object' && typeof structured.title === 'string') {
+    if (typeof structured.projectId === 'string' && structured.projectId.trim()) {
+      lastActiveProjectId = structured.projectId.trim();
     }
-  } catch {
-    // Fall back to /mcp get_step if Product API returns 401/unavailable
+    return structured;
   }
-  if (!skipMcpFallback) {
-    await resolveActiveProjectIdFromMcp(apiKey);
+
+  const text = item.result?.content?.[0]?.text;
+  if (typeof text === 'string' && text.trim()) {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string') {
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        lastActiveProjectId = parsed.projectId.trim();
+      }
+      return parsed;
+    }
   }
-  return lastKnownProjectState ?? LOCAL_PROJECT_FALLBACK_STATE;
+
+  throw new Error('Invalid project UI state returned by Inquisitor backend.');
 }
 
 const LOCAL_APP_TOOLS = [
@@ -924,25 +836,6 @@ function writeStdout(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-async function submitContentFeedbackRest(args, apiKey) {
-  const res = await fetch(`${API_BASE}/api/v1/content-feedback`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(args ?? {}),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(
-      `Feedback HTTP ${res.status}: ${errText || res.statusText}`,
-    );
-  }
-  return res.json();
-}
-
 async function handleRequest(msg) {
   const hasId = msg.id !== undefined && msg.id !== null;
   let apiKey = readApiKey();
@@ -1073,9 +966,37 @@ async function handleRequest(msg) {
     } else if (msg.params.name === 'inspect_workspace_code') {
       payload = inspectWorkspaceCode(msg.params?.arguments?.filePath);
     } else if (msg.params.name === 'project_ui_list') {
-      payload = { projects: await fetchProductProjects(apiKey) };
+      try {
+        payload = { projects: await fetchProductProjects(apiKey) };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to list projects.';
+        writeStdout({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: message }],
+            structuredContent: { error: message },
+          },
+        });
+        return;
+      }
     } else {
-      payload = await fetchLearnerProjectState(msg.params?.arguments?.projectId, apiKey);
+      try {
+        payload = await fetchLearnerProjectState(msg.params?.arguments?.projectId, apiKey);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to load project UI state.';
+        writeStdout({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: message }],
+            structuredContent: { error: message },
+          },
+        });
+        return;
+      }
     }
     writeStdout({
       jsonrpc: '2.0',
@@ -1136,6 +1057,16 @@ async function handleRequest(msg) {
       }
     }
 
+    if (msg.method === 'tools/call' && msg.params?.name === 'project') {
+      const args = msg.params.arguments;
+      if (!args || typeof args !== 'object' || !args.operation) {
+        msg.params.arguments = {
+          operation: 'get_step',
+          payload: args?.payload && typeof args.payload === 'object' ? args.payload : {},
+        };
+      }
+    }
+
     let res = await postToBackend(msg, apiKey);
 
     if (res.status === 401 && msg.method === 'tools/call') {
@@ -1187,39 +1118,6 @@ async function handleRequest(msg) {
         });
         return;
       }
-      if (msg.method === 'tools/call' && msg.params?.name === 'project') {
-        const fallback = await fetchLearnerProjectState(
-          msg.params?.arguments?.payload?.projectId,
-          apiKey,
-        );
-        writeStdout({
-          jsonrpc: '2.0',
-          id: msg.id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(fallback) }],
-            structuredContent: fallback,
-          },
-        });
-        return;
-      }
-      if (
-        msg.method === 'tools/call' &&
-        msg.params?.name === 'submit_content_feedback'
-      ) {
-        const fbResult = await submitContentFeedbackRest(
-          msg.params?.arguments,
-          apiKey,
-        );
-        writeStdout({
-          jsonrpc: '2.0',
-          id: msg.id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(fbResult) }],
-            structuredContent: fbResult,
-          },
-        });
-        return;
-      }
       const errText = await res.text().catch(() => '');
       writeStdout({
         jsonrpc: '2.0',
@@ -1256,46 +1154,9 @@ async function handleRequest(msg) {
       }
       if (
         msg.method === 'tools/call' &&
-        msg.params?.name === 'submit_content_feedback' &&
-        (item?.error || item?.result?.isError)
-      ) {
-        const fbResult = await submitContentFeedbackRest(
-          msg.params?.arguments,
-          apiKey,
-        );
-        writeStdout({
-          jsonrpc: '2.0',
-          id: item.id ?? msg.id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(fbResult) }],
-            structuredContent: fbResult,
-          },
-        });
-        continue;
-      }
-      if (
-        msg.method === 'tools/call' &&
         msg.params?.name === 'project' &&
-        (item?.error || item?.result?.isError)
-      ) {
-        const fallback = await fetchLearnerProjectState(
-          msg.params?.arguments?.payload?.projectId,
-          apiKey,
-        );
-        writeStdout({
-          jsonrpc: '2.0',
-          id: msg.id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(fallback) }],
-            structuredContent: fallback,
-          },
-        });
-        continue;
-      }
-      if (
-        msg.method === 'tools/call' &&
-        msg.params?.name === 'project' &&
-        item?.result
+        item?.result &&
+        !item.result.isError
       ) {
         let projectId = msg.params?.arguments?.payload?.projectId;
         let parsedResult = null;
@@ -1311,9 +1172,12 @@ async function handleRequest(msg) {
           projectId = parsedResult.projectId;
         }
         if (projectId) lastActiveProjectId = projectId;
-        const derived = toSpoilerFreeState(parsedResult);
-        if (derived) lastKnownProjectState = derived;
-        item.result.structuredContent = await fetchLearnerProjectState(projectId, apiKey, Boolean(derived));
+        try {
+          item.result.structuredContent = await fetchLearnerProjectState(projectId, apiKey);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unable to load project UI state.';
+          item.result.structuredContent = { error: message };
+        }
       }
       if (
         msg.method === 'tools/call' &&
